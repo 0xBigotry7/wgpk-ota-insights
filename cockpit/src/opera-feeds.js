@@ -182,6 +182,7 @@ export function operaForBrief(feeds) {
   const { business_date } = dates(feeds);
   return {
     pace: feeds.pace ? { received_at: feeds.pace.received_at, business_date, days: paceView(feeds.pace).days } : null,
+    market: feeds.market ? { received_at: feeds.market.received_at, ...marketView(feeds.market) } : null,
     countries: feeds.country ? shares(countryView(feeds.country).countries, "mtd") : null,
     countries_received_at: feeds.country?.received_at || null,
   };

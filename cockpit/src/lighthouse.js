@@ -1,9 +1,10 @@
+import { validateRateInsight } from "./rm-engine.js";
 // Lighthouse (ex OTA Insight) market and events views for the ota agent. Event-driven, no poller: when a report
 // reaches lighthouse-reports@, the inbox Worker wgpk-lighthouse-email-ingest (wgpk-concierge
 // infra/lighthouse-email-worker) parses the XLSX (a port of ota/lighthouse_mail.py) and posts the views here over a
 // service binding: latest market, latest events, market change between the last two deliveries, and `status`
 // (did the newest report parse). The cockpit stores only the latest of each; history stays in the inbox's D1.
-export const LIGHTHOUSE_VIEWS = ["market", "events", "compare_market", "status"];
+export const LIGHTHOUSE_VIEWS = ["market", "events", "compare_market", "status", "rate_insight"];
 export const AGENT_VIEWS = [...LIGHTHOUSE_VIEWS, "brief", "briefs"];
 const MAX_VIEW_BYTES = 1_500_000;
 
@@ -20,6 +21,10 @@ export async function ingestLighthouse(request, db, now = new Date()) {
     const data = views[view];
     if (data === undefined || data === null) continue;                     // nothing yet: keep what is there
     if (typeof data !== "object" || Array.isArray(data)) return { error: `${view} must be an object`, status: 400 };
+    if (view === "rate_insight") {
+      const error = validateRateInsight(data);
+      if (error) return { error, status: 400 };
+    }
     const text = JSON.stringify(data);
     if (text.length > MAX_VIEW_BYTES) return { error: `${view} over 1.5 MB`, status: 413 };
     const received = typeof data.received_at === "string" ? data.received_at

@@ -20,6 +20,7 @@ const SYSTEM = `你是普吉岛卡马拉温德姆花园酒店（Wyndham Garden P
 - 区分【事实】【待验证原因】【建议】。知识库与旧日报是待验证背景，不得覆盖当前数据、来源时间和决策门禁。
 - PMS actual 是实绩，pms_projection 只是 OPERA 报表未来值，不是 IDeaS 需求预测或已确认 OTB。不能把 OTA 滚动周期指标当逐入住日数据。
 - 日历 occupancy/revpar 用报表总库存；operations.effective_occupancy/effective_revpar 用有效库存。二者必须标明分母。operations 的散客/团体是扣库分类，不是OTA渠道；未扣库房量不能加到已售；effective_headroom不是承诺可卖房；no_show空值不是0，不从聚合量推取消概率。
+- RM 建议须引用方法卡的入住日窗口、阈值、7d pickup、渠道占比与 ADR 差；高 OTB/MPI 不等于收益成功。ARI/RGI 是公开报价代理指标，Rate Insight 未接入时必须说明 pending，不能把类别价位换算成 THB。
 - 严禁仅凭 ADR 低于同类就断言低价换量、收益损失或建议固定涨价百分比；未知净佣金、库存、可比价型与需求时先调查。LRV 不是挂牌价。
 - 每项 actions 必须带 evidence_ids，逐字引用数据中的证据 ID；无有效证据不生成待办按钮。所有建议均需人工复核，不能声称已执行或已增收。
 - 建议要具体到谁、去哪个后台哪个页面、做什么、做完看哪个指标。
@@ -52,7 +53,7 @@ function channelContext(channels) {
 }
 export function context({ metrics = [], advice = [], todos = [], revenue, operator, channels, pace, events, lighthouse, selected_stay_date }, { alerts = [], wins = [], health = null } = {}) {
   const lines = ["# 当前数据上下文（入住日与OTA统计窗口严格分开）", JSON.stringify(stayContext(revenue, selected_stay_date))];
-  if (lighthouse?.available) lines.push(briefText(lighthouse));
+  if (lighthouse?.available) lines.push(briefText(lighthouse, selected_stay_date));
   if (revenue) lines.push("# PMS 经营数据边界（优先于旧日报和知识库）", JSON.stringify({ status: revenue.status,
     source_as_of: revenue.source?.as_of, source_date_basis: revenue.source?.as_of_basis || "explicit_export_date", currency: revenue.source?.currency, precision: revenue.source?.precision,
     months: revenue.months, gaps: revenue.gaps, formulas: revenue.formulas }));

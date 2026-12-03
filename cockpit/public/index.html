@@ -409,6 +409,24 @@ details.how .row{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px}
 .lh-mbar{position:relative;height:12px;background:var(--surface-2);border-radius:3px}.lh-mbar b{position:absolute;left:0;top:0;bottom:0;background:var(--s1);border-radius:3px}
 .lh-mbar em{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--s2);border-radius:2px}
 #sec-lighthouse .pace-h3{margin:14px 0 8px}
+.rm-card{display:flex;flex-direction:column;gap:12px}
+.rm-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.rm-head h3{margin:0;font-size:15px}
+.rm-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.rm-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+@media (max-width:900px){.rm-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.rm-kpi{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.rm-kpi b{font-size:18px;line-height:1.2}.rm-kpi span{font-size:11px;color:var(--fg-2)}
+.rm-kpi.bad{border-color:color-mix(in srgb,var(--crit) 40%,var(--line))}.rm-kpi.warn{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}.rm-kpi.good{border-color:color-mix(in srgb,var(--good) 40%,var(--line))}
+.rm-sub{font-size:11px;color:var(--muted);display:block;margin-top:2px;white-space:normal}
+.rm-act-cell{white-space:normal;min-width:170px;max-width:260px;font-size:12px;line-height:1.4}
+.rm-mix-cell{white-space:normal;min-width:155px;font-size:12px;line-height:1.35}
+.rm-rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:0 14px 12px}
+@media (max-width:900px){.rm-rules{grid-template-columns:1fr}}
+.rm-rule{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.45;color:var(--fg-2)}
+.rm-rule b{display:block;color:var(--fg);margin-bottom:3px}
+.rm-list{margin:0;padding:0 14px 12px 30px;font-size:12px;line-height:1.5;color:var(--fg-2)}.rm-list li{margin:3px 0}
+.rm-lim{margin:0 14px 14px;padding:8px 10px;border-radius:8px;background:var(--surface-2);border-left:3px solid var(--warn);font-size:12px;color:var(--fg-2)}
 </style>
 </head>
 <body>
