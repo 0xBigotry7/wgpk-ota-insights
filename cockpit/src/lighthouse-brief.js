@@ -31,6 +31,7 @@ const pt = (v) => (v == null ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1
 const thb = (v) => (v == null ? "—" : Math.round(v).toLocaleString("en-US"));
 const r1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 const r3 = (v) => (v == null ? null : Math.round(v * 1000) / 1000);
+const idx = (v) => (v == null ? "—" : v.toFixed(3));
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
 const bkkDay = (ms = Date.now()) => new Date(ms + 7 * 3600e3).toISOString().slice(0, 10);
@@ -158,14 +159,17 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
     const rows = rm.filter(r => r.signals.includes(signal));
     if (!rows.length) continue;
     const dates = rows.map(r => r.date);
+    const shown = rows.slice(0, 5);
+    const evidence = shown.flatMap(r => {
+      const d = byDate.get(r.date);
+      return [`${r.date} (${r.horizon}): OTB ${pct(r.occupancy)} · 7d pickup ${r.pickup_7d ?? '—'} (${pct(r.pickup_velocity, 1)} / 阈值 ${pct(r.thresholds.pickup, 1)}) · 市场 ${pct(r.market_otb)} / 不可订 ${pct(r.unavailable)} · 价 ${thb(r.my_price)} (${r.my_level || '—'}) vs 竞品 ${r.comp_level || '—'}${r.compset_avg_price != null ? ` (均价 ${thb(r.compset_avg_price)})` : ''} · MPI ${idx(r.mpi)} / ARI ${idx(r.ari)} / RGI ${idx(r.rgi)} · ${r.rate_status}`,
+        d.ideas?.bar != null && d.my_price != null && d.ideas.bar > d.my_price ? `公开最低价比 ${ideasNote} BAR ${thb(d.ideas.bar)} 低 ${thb(d.ideas.bar - d.my_price)}` : null].filter(Boolean);
+    });
+    if (rows.length > shown.length) evidence.push(`另有 ${rows.length - shown.length} 天触发同类信号，完整逐日证据见下方 RM 推理表`);
     add({ id: kind, kind, severity: kind === 'underpriced' ? 3 : 2,
       score: ({ underpriced: 80, overpriced_weak: 30, compression: 70 })[kind], dates, date_text: rangeText(dates),
       title: `${rangeText(dates)} ${signal}`,
-      evidence: rows.flatMap(r => {
-        const d = byDate.get(r.date);
-        return [`${r.date} ${r.horizon}: OTB=${pct(r.occupancy)}, pickup7d=${r.pickup_7d ?? '—'} (${pct(r.pickup_velocity, 1)} inventory; fast threshold ${pct(r.thresholds.pickup, 1)}), market=${pct(r.market_otb)}, unavailable=${pct(r.unavailable)}; own price ${thb(r.my_price)} (${r.my_level || '—'}) vs Smart Compset ${r.comp_level || '—'}; MPI=${r.mpi ?? '—'}, ARI=${r.ari ?? '—'}, RGI=${r.rgi ?? '—'}; ${r.rate_status}`,
-          d.ideas?.bar != null && d.my_price != null && d.ideas.bar > d.my_price ? `公开最低价比 ${ideasNote} BAR ${thb(d.ideas.bar)} 低 ${thb(d.ideas.bar - d.my_price)}` : null].filter(Boolean);
-      }), channels: ['Revenue Manager', 'Booking', 'Agoda'], action: [...new Set(rows.flatMap(r => r.actions))].join('; '),
+      evidence, channels: ['Revenue Manager', 'Booking', 'Agoda'], action: [...new Set(rows.flatMap(r => r.actions))].join('; '),
       impact: 'Review priority, not a revenue forecast; validate rate comparability and net contribution',
       watch: '24–72h pickup, conversion and remaining inventory; no automatic rate changes' });
   }
@@ -259,12 +263,19 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
       opera_otb: d?.opera?.otb ?? null };
   });
 
-  for (const r of rm.filter(r => r.signals.includes('Wholesale Displacement Risk'))) {
-    const m = r.channel_mix;
-    add({ id: `displacement:${r.date}`, kind: 'wholesale_displacement', severity: 3, score: 100,
-      dates: [r.date], date_text: r.date, title: `${r.date} Wholesale Displacement Risk：高在手不等于高收益`,
-      evidence: [`OTB ${pct(r.occupancy)}; X ${m.wholesale.rooms}/${m.total_rooms} (${pct(m.wholesale.share, 1)}) ADR ${thb(m.wholesale.adr)}; OTA ${m.ota.rooms} (${pct(m.ota.share, 1)}) ADR ${thb(m.ota.adr)}; Direct/Other ${m.direct_other.rooms} (${pct(m.direct_other.share, 1)}) ADR ${thb(m.direct_other.adr)}; ADR spread THB ${thb(m.adr_spread)}`],
-      channels: ['Revenue Manager'], action: r.actions.join('; '), impact: '保护高收益散客库存；不是已确认的损失预测', watch: '24–72h review pickup, wholesale wash and transient conversion' });
+  const dispRows = rm.filter(r => r.signals.includes('Wholesale Displacement Risk'));
+  if (dispRows.length) {
+    const dates = dispRows.map(r => r.date);
+    const shown = dispRows.slice(0, 5);
+    const evidence = shown.map(r => {
+      const m = r.channel_mix;
+      return `${r.date} (${r.horizon}): OTB ${pct(r.occupancy)} · X 批发 ${m.wholesale.rooms}/${m.total_rooms} (${pct(m.wholesale.share, 1)}) ADR ${thb(m.wholesale.adr)} · OTA ${m.ota.rooms} (${pct(m.ota.share, 1)}) ADR ${thb(m.ota.adr)} · Direct/Other ${m.direct_other.rooms} (${pct(m.direct_other.share, 1)}) ADR ${thb(m.direct_other.adr)} · ADR 差 THB ${thb(m.adr_spread)}`;
+    });
+    if (dispRows.length > shown.length) evidence.push(`另有 ${dispRows.length - shown.length} 天存在批发挤出风险，完整逐日明细见下方 RM 推理表`);
+    add({ id: 'wholesale_displacement', kind: 'wholesale_displacement', severity: 3, score: 100,
+      dates, date_text: rangeText(dates), title: `${rangeText(dates)} Wholesale Displacement Risk：高在手不等于高收益`,
+      evidence, channels: ['Revenue Manager'], action: [...new Set(dispRows.flatMap(r => r.actions))].join('; '),
+      impact: '保护高收益散客库存；不是已确认的损失预测', watch: '24–72h review pickup, wholesale wash and transient conversion' });
   }
   findings.sort((a, b) => b.score - a.score);
   const actions = findings.slice(0, 5).map(({ score, ...f }) => f);
@@ -321,7 +332,8 @@ export function briefText(b, selectedDate = null) {
     const evidence = ranked.slice(0, 5).map(r => ({ date: r.date, horizon: r.horizon, signals: r.signals, score: r.score,
       occupancy: r.occupancy, inventory: r.inventory, inventory_basis: r.inventory_basis, pickup_7d: r.pickup_7d,
       pickup_velocity: r.pickup_velocity, market_otb: r.market_otb, unavailable: r.unavailable,
-      my_price: r.my_price, my_level: r.my_level, comp_level: r.comp_level, channel_mix: r.channel_mix,
+      my_price: r.my_price, my_level: r.my_level, comp_level: r.comp_level, compset_avg_price: r.compset_avg_price,
+      market_demand_pct: r.market_demand_pct, channel_mix: r.channel_mix,
       mpi: r.mpi, ari: r.ari, rgi: r.rgi, rate_status: r.rate_status, actions: r.actions }));
     lines.push("RM Methodology / Reasoning Breakdown", JSON.stringify({ methodology: b.rm.methodology, sources: b.rm.sources, evidence }),
       'Selected date and top-priority dates shown; full daily evidence: /api/agent/lighthouse?view=brief');
@@ -353,9 +365,12 @@ export async function lighthouseBrief(db, state = {}, { now = Date.now(), opera 
   const inventoryRows = await all(db.prepare(`select d.stay_date, d.details from pms_daily_details d
     join pms_snapshots s on s.id = d.snapshot_id
     where s.id = (select id from pms_snapshots order by as_of desc, received_at desc limit 1)
-    and s.received_at >= ? and d.kind = 'pms_projection' and d.stay_date >= ?`)
-    .bind(new Date(now - 72 * 3600e3).toISOString(), today)).catch(() => []);
-  const inventory = inventoryRows.map(r => ({ stay_date: r.stay_date, effective_inventory: JSON.parse(r.details).effective_inventory }));
+    and s.received_at >= ? and s.as_of >= ? and d.kind = 'pms_projection' and d.stay_date >= ?`)
+    .bind(new Date(now - 72 * 3600e3).toISOString(), addDays(today, -3), today)).catch(() => []);
+  const inventory = inventoryRows.map(r => {
+    try { return { stay_date: r.stay_date, effective_inventory: JSON.parse(r.details)?.effective_inventory ?? null }; }
+    catch { return { stay_date: r.stay_date, effective_inventory: null }; }
+  });
   return buildBrief({ inventory, market: v.market.body, prev: prevRow ? JSON.parse(prevRow.body) : null, prev_received_at: prevRow?.received_at || null,
     compare: v.compare_market?.body || null, events: v.events?.body || null, opera: opera?.pace || null, countries: opera?.countries || null,
     countries_received_at: opera?.countries_received_at || null, ideas, marketMix: opera?.market || null, rateInsight: v.rate_insight?.body || null,

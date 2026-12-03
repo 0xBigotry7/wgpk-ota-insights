@@ -88,3 +88,61 @@ test('workbench rendering and daily agent endpoint retain the shared reasoning c
     assert.deepEqual(d.lighthouse.rm, b.rm);
   } finally { DB.close(); }
 });
+
+test('edge cases: out-of-horizon safety, mix zero-room/precision guards, rate validation and distinct statuses', () => {
+  const ooh = run([row(-1), row(61)]);
+  assert.deepEqual(ooh.map(r => r.horizon), [null, null]);
+  assert.deepEqual(ooh.map(r => r.signals[0]), ['Insufficient Data', 'Insufficient Data']);
+
+  const mZero = channelMix([{ market: ' p ', rooms: 10, room_revenue: 35000 }, { market: 'q', rooms: 0, room_revenue: null }]);
+  assert.equal(mZero.ota.adr, 3500);
+  assert.equal(channelMix([{ market: 'X', rooms: 5, room_revenue: -100 }]).wholesale.adr, null);
+  const fpMix = [{ stay_date: today, market: 'X', rooms: 200, room_revenue: 200 * 725 }, { stay_date: today, market: 'P', rooms: 3, room_revenue: 2900 }];
+  assert.equal(run([row(0, { opera: { otb: 380, pickup_7d: 0 } })], { marketMix: { rows: fpMix } })[0].signals[0], 'Wholesale Displacement Risk');
+
+  assert.ok(validateRateInsight([]));
+  assert.ok(validateRateInsight({ ...rate, received_at: 2026 }));
+  assert.ok(validateRateInsight({ ...rate, daily: [{ ...rate.daily[0], compset_daily_rates: [{ hotel: 'Novotel', rate: 5000 }, { hotel: ' novotel ', rate: 4500 }] }] }));
+
+  const soldWithRates = run([row(0, { my_price: null, sold_out: true, my_level: 'Sold out', m: null })], { rateInsight: rate })[0];
+  assert.equal(soldWithRates.ari, null);
+  assert.equal(soldWithRates.compset_avg_price, 4000);
+  assert.match(soldWithRates.rate_status, /own public price missing or sold out/);
+
+  assert.doesNotMatch(run([row(0)])[0].actions[0], /missing data/);
+  assert.match(run([row(0, { opera: null })])[0].actions[0], /missing or stale/);
+});
+
+test('brief consolidates multi-day wholesale displacement, rounds indices, and UI stays structured & XSS-safe', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const dates7 = [0, 1, 2, 3, 4, 5, 6].map(date);
+  const daily = dates7.map(d => ({ Date: d, 'My price': 3000, 'My price level': 'Low', 'Smart Compset price level': 'High', 'Demand level': 'High', 'My OTB': .9, 'Market OTB': .7 }));
+  const operaDays = dates7.map(d => ({ stay_date: d, otb: 381, pickup_7d: 2 }));
+  const mixRows = dates7.flatMap(d => [
+    { stay_date: d, market: 'X', rooms: 324, room_revenue: 324 * 1641 },
+    { stay_date: d, market: 'P', rooms: 30, room_revenue: 30 * 3535 },
+  ]);
+  const b = buildBrief({ today, market: { daily }, opera: { days: operaDays }, marketMix: { received_at: rate.received_at, rows: mixRows }, rateInsight: rate });
+  const dispActions = b.actions.filter(a => a.kind === 'wholesale_displacement');
+  assert.equal(dispActions.length, 1);
+  assert.equal(dispActions[0].dates.length, 7);
+  assert.ok(b.actions.some(a => a.kind === 'underpriced'));
+  const underEv = b.actions.find(a => a.kind === 'underpriced').evidence.join('\n');
+  assert.doesNotMatch(underEv, /\d\.\d{5,}/);
+  assert.match(underEv, /另有 2 天/);
+
+  const xssBrief = structuredClone(b);
+  xssBrief.rm.days[1].comp_level = '<img src=x onerror=alert(1)>';
+  xssBrief.rm.days[0].actions = ['<script>alert(1)</script>'];
+  const box = { innerHTML: '' }, window = {};
+  runInNewContext(readFileSync(new URL('../public/lighthouse-ui.js', import.meta.url), 'utf8'), { window, document: { getElementById: () => box } });
+  window.LighthouseUI.render({ lighthouse: xssBrief });
+  assert.doesNotMatch(box.innerHTML, /<img src=x|<script>/);
+  assert.match(box.innerHTML, /&lt;img src=x/);
+  assert.match(box.innerHTML, /&lt;script&gt;/);
+  assert.ok(box.innerHTML.indexOf('今天要做的事') < box.innerHTML.indexOf('RM Methodology'));
+  assert.match(box.innerHTML, /竞品均价 4,000/);
+  assert.match(box.innerHTML, /需求 82%/);
+  assert.equal((box.innerHTML.match(/<details/g) || []).length, 2);
+});
