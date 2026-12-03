@@ -1,3 +1,4 @@
+import { evaluateRM, RM_METHODOLOGY } from "./rm-engine.js";
 // Lighthouse brief: Lighthouse market data read together with the OTA data this cockpit already has (OPERA pace and
 // countries, IDeaS BAR, Booking/Agoda/Ctrip channel numbers), turned into dated calls with evidence from both sides
 // and a suggested action per channel. Deterministic: same inputs, same brief. No model, no writes to any back office.
@@ -7,7 +8,7 @@
 // the cockpit state (metrics, OPERA feeds) and the latest IDeaS snapshot. Output is stored once per Bangkok day in
 // lighthouse_briefs for history.
 
-export const BRIEF_VERSION = 1;
+export const BRIEF_VERSION = 2;
 export const CAPACITY = 422;                       // WGPK rooms; Lighthouse "My OTB" = OPERA on the books / 422
 const LEVEL = { "very low": 0, low: 1, normal: 2, elevated: 3, high: 4, "very high": 5 };
 const LEVEL_ZH = ["很低", "低", "正常", "偏高", "高", "很高"];
@@ -56,7 +57,7 @@ export function mergeDays({ market, prev, opera, ideas, today, horizon = 60 }) {
   const operaBy = new Map((opera?.days || []).map((x) => [x.stay_date, x]));
   const ideasBy = new Map((ideas?.days || []).map((x) => [x.stay_date, x]));
   const end = addDays(today, horizon);
-  return (market?.daily || []).filter((x) => x.Date >= today && x.Date < end).map((x) => {
+  return (market?.daily || []).filter((x) => x.Date >= today && x.Date <= end).map((x) => {
     const sold = String(x["My price level"] || "").toLowerCase() === "sold out" || x["My price"] === "Sold out";
     const p = before.get(x.Date), o = operaBy.get(x.Date), i = ideasBy.get(x.Date);
     const myPrice = num(x["My price"]);
@@ -65,7 +66,7 @@ export function mergeDays({ market, prev, opera, ideas, today, horizon = 60 }) {
       demand: x["Demand level"] || null, d: lvl(x["Demand level"]),
       my_price: myPrice, my_level: sold ? "Sold out" : (x["My price level"] || null), m: sold ? null : lvl(x["My price level"]), sold_out: sold,
       comp_level: x["Smart Compset price level"] || null, c: lvl(x["Smart Compset price level"]),
-      my_otb: r3(num(x["My OTB"])), mkt_otb: r3(num(x["Market OTB"])), unavailable: r3(num(x["Unavailable hotels"])),
+      my_otb: num(x["My OTB"]), mkt_otb: num(x["Market OTB"]), unavailable: num(x["Unavailable hotels"]),
       events: num(x["Nr. of events and holidays"]) || 0,
       origin_hotel: x["Origin hotels 1"] || null, origin_flight: x["Origin flights (Meta/OTA) 1"] || null,
       flight_level: x["Flight level (Meta/OTA) vs. benchmark"] || null, hotel_level: x["Hotel level vs. benchmark"] || null,
@@ -116,17 +117,12 @@ const lostText = (ch) => [
   ch.ctrip.lost_bookings_14d ? `携程近14天流失 ${ch.ctrip.lost_bookings_14d.value} 单/${ch.ctrip.lost_room_nights_14d?.value ?? "—"} 间夜、只赢 ${ch.ctrip.won_bookings_14d?.value ?? "—"} 单（${ch.ctrip.lost_bookings_14d.day}）` : null,
 ].filter(Boolean);
 
-const monthOf = (ch, date) => ch.booking.months[date.slice(0, 7)] || null;
-const bookingMonthText = (ch, dates) => {
-  const ms = [...new Set(dates.map((d) => d.slice(0, 7)))].map((m) => ch.booking.months[m]).filter((m) => m && m.new_adr_30d != null && m.new_adr_30d_comp != null);
-  return ms.map((m) => `Booking ${+m.month.slice(5)}月近30天新订 ADR ${thb(m.new_adr_30d)} vs 同类 ${thb(m.new_adr_30d_comp)}（${m.new_adr_30d >= m.new_adr_30d_comp ? "高" : "低"} ${Math.abs(Math.round((m.new_adr_30d / m.new_adr_30d_comp - 1) * 100))}%）`);
-};
-
 /** The brief. Pure: every number in it comes from the inputs. */
 export function buildBrief({ market, prev = null, compare = null, events = null, opera = null, countries = null, countries_received_at = null, ideas = null,
-  metrics = [], received_at = null, prev_received_at = null, today = bkkDay(), now = new Date().toISOString() }) {
+  marketMix = null, rateInsight = null, inventory = [], metrics = [], received_at = null, prev_received_at = null, today = bkkDay(), now = new Date().toISOString() }) {
   if (!market?.daily?.length) return { available: false, note: "No Lighthouse market delivery yet." };
   const days = mergeDays({ market, prev, opera, ideas, today });
+  const rm = evaluateRM(days, { today, marketMix, rateInsight, inventory, received_at, opera_received_at: opera?.received_at });
   const ch = channelSignals(metrics);
   const byDate = new Map(days.map((d) => [d.date, d]));
   const changes = new Map((compare?.changes || []).map((c) => [c.stay_date, c]));
@@ -156,74 +152,22 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
       watch: "明天 Lighthouse 这些日期不再显示 Sold out，OPERA 7 天 pickup 转正，Agoda/携程流失单数下降" });
   }
 
-  // B. We sell below the compset's price level on dates with real demand: money left on the table.
-  const under = days.filter((d) => !d.sold_out && d.m != null && d.c != null && d.d != null && (d.c - d.m >= 2 || (d.c - d.m >= 1 && d.d >= 4)));
-  if (under.length) {
-    const parts = ranges(under.map((d) => d.date)).map((r) => {
-      const span = under.filter((d) => d.date >= r.from && d.date <= r.to);
-      const gap = Math.max(...span.map((d) => d.c - d.m));
-      return { span, gap, text: `${r.from === r.to ? md(r.from) : `${md(r.from)}–${md(r.to)}`}（低 ${gap} 档）` };
-    }).sort((a, b) => b.gap * b.span.length - a.gap * a.span.length);
-    const gap = Math.max(...parts.map((p) => p.gap));
-    const unsold = under.reduce((a, d) => a + (d.opera?.unsold ?? 0), 0);
-    const pick = under.reduce((a, d) => a + (d.opera?.pickup_7d ?? 0), 0);
-    const perDay = under.filter((d) => d.ideas?.bar != null && d.my_price != null && d.opera?.unsold != null && d.ideas.bar > d.my_price);
-    const uplift = perDay.reduce((a, d) => a + (d.ideas.bar - d.my_price) * d.opera.unsold, 0) * 0.3;
-    const worst = parts[0].span;
-    const minPrice = Math.min(...worst.map((d) => d.my_price ?? Infinity));
-    const bars = worst.map((d) => d.ideas?.bar).filter((v) => v != null);
-    const barGap = bars.length && Number.isFinite(minPrice) ? Math.min(...bars) - minPrice : null;
-    add({ id: "underpriced", kind: "underpriced", severity: gap >= 2 ? 3 : 2, score: 300 + gap * 20 + under.length,
-      dates: under.map((d) => d.date), date_text: rangeText(under.map((d) => d.date)),
-      title: `${under.length} 天我们比竞品便宜、需求不弱：${parts.slice(0, 4).map((p) => p.text).join("、")}${parts.length > 4 ? " 等" : ""}`,
-      evidence: [
-        `Lighthouse ${parts[0].text.replace(/（.*/, "")}：我们 ${lzs(worst.map((d) => d.my_level))}（公开价 ${thb(minPrice)} 起），竞品 ${lzs(worst.map((d) => d.comp_level))}，需求 ${lzs(worst.map((d) => d.demand))}`,
-        under.some((d) => d.opera) ? `OPERA 这些日期在手 ${pctRange(under.map(occ))}，近7天 pickup ${pick >= 0 ? "+" : ""}${pick} 间夜，还剩 ${unsold} 间夜` : null,
-        barGap != null && barGap > 0 ? `公开最低价比 ${ideasNote} BAR ${thb(Math.min(...bars))} 低 ${thb(barGap)}（${Math.round(barGap / Math.min(...bars) * 100)}%）→ 很可能是渠道折扣叠加` : null,
-        ...bookingMonthText(ch, under.map((d) => d.date)),
-      ].filter(Boolean),
-      channels: ["Booking", "Agoda"],
-      action: `Booking/Agoda 先关掉这些日期叠加的折扣（移动价、Genius/VIP、限时促销），收益经理对照 IDeaS 把 BAR 调回竞品档；${pick > 0 ? "pickup 在涨，可以一步到位" : "pickup 平，分两步各涨一档，看 3 天"}。先做 ${parts[0].text.replace(/（.*/, "")}。`,
-      impact: uplift > 0 ? `假设剩余房再卖出 30%，每间按 IDeaS BAR 收 ≈ 多收 THB ${thb(uplift)}` : "每间夜单价回到竞品档",
-      watch: "Lighthouse 我们价位追上竞品档后，OPERA 7 天 pickup 不掉到负数" });
-  }
-
-  // C. We sit above the compset with weak demand and weak pickup: target the market that is searching, not a blanket cut.
-  const over = days.filter((d) => !d.sold_out && d.m != null && d.c != null && d.m - d.c >= 1 && d.d != null && d.d <= 3
-    && ((d.opera?.pickup_7d != null && d.opera.pickup_7d <= 0) || (d.my_otb != null && d.mkt_otb != null && d.my_otb <= d.mkt_otb + 0.02)));
-  for (const r of ranges(over.map((d) => d.date))) {
-    const span = over.filter((d) => d.date >= r.from && d.date <= r.to);
-    const top = mode(span.map((d) => d.origin_hotel).filter(Boolean));
-    const pick = span.reduce((a, d) => a + (d.opera?.pickup_7d ?? 0), 0);
-    add({ id: `overpriced:${r.from}`, kind: "overpriced_weak", severity: 2, score: 40 + span.length * 3,
-      dates: span.map((d) => d.date), date_text: rangeText(span.map((d) => d.date)),
-      title: `${rangeText(span.map((d) => d.date))} 我们比竞品贵，需求一般、在手不领先`,
-      evidence: [
-        `Lighthouse：我们 ${lzs(span.map((d) => d.my_level))} vs 竞品 ${lzs(span.map((d) => d.comp_level))}，需求 ${lzs(span.map((d) => d.demand))}；我们在手 ${pct(Math.min(...span.map((d) => d.my_otb)))} vs 市场 ${pct(Math.max(...span.map((d) => d.mkt_otb)))}`,
-        span.some((d) => d.opera) ? `OPERA 近7天 pickup ${pick >= 0 ? "+" : ""}${pick} 间夜` : null,
-        top ? `这些天搜酒店最多的是 ${cname(top)}` : null,
-      ].filter(Boolean),
-      channels: top ? CHANNEL_OF(top) : ["Booking", "Agoda"],
-      action: `不全盘降价：${top ? `在 ${CHANNEL_OF(top).join("/")}（${cname(top)}市场常用渠道，经验对应）` : "在 Booking/Agoda"}只对这些日期开定向促销或会员价（7–10%），其他日期不动。`,
-      impact: "只让这几天的价格贴近竞品，不拉低其他日期",
-      watch: "3 天内这些日期 OPERA pickup 转正；我们在手追上市场" });
-  }
-
-  // D. Compression: more of the market unavailable (or rising) → hold rate, stop discounts, use MinLOS.
-  const comp = days.filter((d) => !d.sold_out && d.unavailable != null && (d.unavailable >= 0.15
-    || (d.prev?.unavailable != null && d.unavailable - d.prev.unavailable >= 0.03)));
-  if (comp.length) {
-    const rising = comp.filter((d) => d.prev?.unavailable != null && d.unavailable - d.prev.unavailable >= 0.03);
-    add({ id: "compression", kind: "compression", severity: 2, score: 50 + comp.length,
-      dates: comp.map((d) => d.date), date_text: rangeText(comp.map((d) => d.date)),
-      title: `${rangeText(comp.map((d) => d.date))} 竞品开始满房（不可订酒店 ${pctRange(comp.map((d) => d.unavailable))}）`,
-      evidence: [
-        `Lighthouse：不可订酒店占比 ≥15%${rising.length ? `；${rangeText(rising.map((d) => d.date))} 比上一份又升 ≥3pt` : ""}；竞品价位 ${lzs(comp.map((d) => d.comp_level))}`,
-        comp.some((d) => d.opera) ? `OPERA 在手 ${pctRange(comp.map(occ))}` : null,
-      ].filter(Boolean),
-      channels: ["Booking", "Agoda", "携程", "Expedia"],
-      action: "这些日期所有 OTA 停掉新促销、不接低价团队；收益经理考虑 2–3 晚 MinLOS，按竞品档守价。",
-      impact: "竞品满房时需求会溢出到我们，守价比冲量多收", watch: "我们价位保持在竞品档，在手继续涨" });
+  // Price actions use the same matrix displayed in the workbench and agent context.
+  for (const [signal, kind] of [['Underpriced / Early Sell-Out Risk', 'underpriced'],
+    ['Soft Demand / Hold & Stimulate', 'overpriced_weak'], ['Compression Yield Opportunity', 'compression']]) {
+    const rows = rm.filter(r => r.signals.includes(signal));
+    if (!rows.length) continue;
+    const dates = rows.map(r => r.date);
+    add({ id: kind, kind, severity: kind === 'underpriced' ? 3 : 2,
+      score: ({ underpriced: 80, overpriced_weak: 30, compression: 70 })[kind], dates, date_text: rangeText(dates),
+      title: `${rangeText(dates)} ${signal}`,
+      evidence: rows.flatMap(r => {
+        const d = byDate.get(r.date);
+        return [`${r.date} ${r.horizon}: OTB=${pct(r.occupancy)}, pickup7d=${r.pickup_7d ?? '—'} (${pct(r.pickup_velocity, 1)} inventory; fast threshold ${pct(r.thresholds.pickup, 1)}), market=${pct(r.market_otb)}, unavailable=${pct(r.unavailable)}; own price ${thb(r.my_price)} (${r.my_level || '—'}) vs Smart Compset ${r.comp_level || '—'}; MPI=${r.mpi ?? '—'}, ARI=${r.ari ?? '—'}, RGI=${r.rgi ?? '—'}; ${r.rate_status}`,
+          d.ideas?.bar != null && d.my_price != null && d.ideas.bar > d.my_price ? `公开最低价比 ${ideasNote} BAR ${thb(d.ideas.bar)} 低 ${thb(d.ideas.bar - d.my_price)}` : null].filter(Boolean);
+      }), channels: ['Revenue Manager', 'Booking', 'Agoda'], action: [...new Set(rows.flatMap(r => r.actions))].join('; '),
+      impact: 'Review priority, not a revenue forecast; validate rate comparability and net contribution',
+      watch: '24–72h pickup, conversion and remaining inventory; no automatic rate changes' });
   }
 
   // E. Pickup vs market (compare_market) and OPERA cancellations.
@@ -293,18 +237,6 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
     const before = c ? lvl(c.demand_before) : d.prev?.d, after = d.d;
     if (before != null && after != null && before !== after) moves.push({ date: d.date, from: c?.demand_before ?? d.prev?.demand, to: d.demand, up: after > before, d });
   }
-  const upMoves = moves.filter((x) => x.up);
-  const upCheap = upMoves.filter((x) => !x.d.sold_out && x.d.m != null && x.d.c != null && x.d.m <= x.d.c);
-  if (upCheap.length) {
-    add({ id: "demand_up", kind: "demand_up", severity: 2, score: 55 + upCheap.length * 2,
-      dates: upCheap.map((x) => x.date), date_text: rangeText(upCheap.map((x) => x.date)),
-      title: `${rangeText(upCheap.map((x) => x.date))} 需求刚上调，我们价格没跟`,
-      evidence: [`Lighthouse 日比：${upCheap.map((x) => `${md(x.date)} ${lz(x.from)}→${lz(x.to)}（我们 ${lz(x.d.my_level)} / 竞品 ${lz(x.d.comp_level)}）`).join("；")}`],
-      channels: ["Booking", "Agoda"],
-      action: "这些日期别再放新折扣；收益经理看 IDeaS 是否已经抬价，没抬就手动上调一档。",
-      impact: "需求上来时先涨价", watch: "明天我们价位 ≥ 竞品档" });
-  }
-
   // Windows: next 14 / 30 / 60 days.
   const windows = [14, 30, 60].map((n) => {
     const w = days.filter((d) => d.date < addDays(today, n));
@@ -327,12 +259,19 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
       opera_otb: d?.opera?.otb ?? null };
   });
 
+  for (const r of rm.filter(r => r.signals.includes('Wholesale Displacement Risk'))) {
+    const m = r.channel_mix;
+    add({ id: `displacement:${r.date}`, kind: 'wholesale_displacement', severity: 3, score: 100,
+      dates: [r.date], date_text: r.date, title: `${r.date} Wholesale Displacement Risk：高在手不等于高收益`,
+      evidence: [`OTB ${pct(r.occupancy)}; X ${m.wholesale.rooms}/${m.total_rooms} (${pct(m.wholesale.share, 1)}) ADR ${thb(m.wholesale.adr)}; OTA ${m.ota.rooms} (${pct(m.ota.share, 1)}) ADR ${thb(m.ota.adr)}; Direct/Other ${m.direct_other.rooms} (${pct(m.direct_other.share, 1)}) ADR ${thb(m.direct_other.adr)}; ADR spread THB ${thb(m.adr_spread)}`],
+      channels: ['Revenue Manager'], action: r.actions.join('; '), impact: '保护高收益散客库存；不是已确认的损失预测', watch: '24–72h review pickup, wholesale wash and transient conversion' });
+  }
   findings.sort((a, b) => b.score - a.score);
   const actions = findings.slice(0, 5).map(({ score, ...f }) => f);
   const w30 = windows[1];
   const headline = actions.length
     ? `${actions[0].title}。${actions[1] ? `其次：${actions[1].title}。` : ""}`
-    : `未来 30 天需求 ${w30.demand.very_high + w30.demand.high} 天高位，价格与竞品基本对齐，今天不需要动价。`;
+    : `未来 30 天需求 ${w30.demand.very_high + w30.demand.high} 天高位，未触发可执行调价信号；逐日检查 RM 方法卡，缺数时暂不动价。`;
 
   const prevAt = prev_received_at || compare?.prior_received_at || null;
   return {
@@ -344,8 +283,9 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
       ideas_snapshot: ideas?.snapshot_date || null,
       channel_metrics_day: [...new Set(metrics.map((m) => m.day))].sort().at(-1) || null,
     },
-    note: "Lighthouse 公开价是比价抓取的最低价，不是成交 ADR；“我们在手”= OPERA 在手/422。动价由收益经理在 SynXis/IDeaS 执行。渠道与客源国对应是经验规则。",
+    note: "Lighthouse 公开价是比价抓取的最低价，不是成交 ADR；Lighthouse 在手按422间物理房；RM 运营在手优先用有效库存，缺失时回退422。动价由收益经理在 SynXis/IDeaS 执行。渠道与客源国对应是经验规则。",
     headline, actions,
+    rm: { methodology: RM_METHODOLOGY, days: rm, sources: { market_mix: marketMix?.received_at || null, rate_insight: rateInsight?.received_at || null } },
     windows,
     changes: {
       demand_moves: moves.map((x) => ({ date: x.date, from: x.from, to: x.to, up: x.up })),
@@ -371,18 +311,22 @@ export function buildBrief({ market, prev = null, compare = null, events = null,
   };
 }
 
-function mode(list) {
-  const c = new Map();
-  for (const x of list) c.set(x, (c.get(x) || 0) + 1);
-  return [...c.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-}
-
 /** Plain-text version for the agent's brief text and the copilot context. */
-export function briefText(b) {
+export function briefText(b, selectedDate = null) {
   if (!b?.available) return "";
   const lines = [`# Lighthouse × OTA 交叉判断（Lighthouse ${String(b.received_at || "").slice(0, 16)}；OPERA ${b.sources.opera_business_date || "—"}；${b.sources.ideas_snapshot ? `IDeaS ${b.sources.ideas_snapshot}` : "无 IDeaS"}）`,
     `结论：${b.headline}`];
-  b.actions.forEach((a, i) => lines.push(`${i + 1}. [${a.channels.join("/")}] ${a.title}｜证据：${a.evidence.join("；")}｜动作：${a.action}｜影响：${a.impact}｜看：${a.watch}`));
+  if (b.rm) {
+    const ranked = [...b.rm.days].sort((a, z) => Number(z.date === selectedDate) - Number(a.date === selectedDate) || z.score - a.score);
+    const evidence = ranked.slice(0, 5).map(r => ({ date: r.date, horizon: r.horizon, signals: r.signals, score: r.score,
+      occupancy: r.occupancy, inventory: r.inventory, inventory_basis: r.inventory_basis, pickup_7d: r.pickup_7d,
+      pickup_velocity: r.pickup_velocity, market_otb: r.market_otb, unavailable: r.unavailable,
+      my_price: r.my_price, my_level: r.my_level, comp_level: r.comp_level, channel_mix: r.channel_mix,
+      mpi: r.mpi, ari: r.ari, rgi: r.rgi, rate_status: r.rate_status, actions: r.actions }));
+    lines.push("RM Methodology / Reasoning Breakdown", JSON.stringify({ methodology: b.rm.methodology, sources: b.rm.sources, evidence }),
+      'Selected date and top-priority dates shown; full daily evidence: /api/agent/lighthouse?view=brief');
+  }
+  b.actions.forEach((a, i) => lines.push(`${i + 1}. [${a.channels.join("/")}] ${a.title}｜证据：${a.evidence.slice(0, 3).join("；")}｜动作：${a.action}｜影响：${a.impact}｜看：${a.watch}`));
   const w = b.windows;
   lines.push(`窗口：${w.map((x) => `${x.days}天 需求很高${x.demand.very_high}/高${x.demand.high}/偏高${x.demand.elevated}，售罄${x.sold_out}，低于竞品${x.below_compset}，我们在手${pct(x.my_otb)} vs 市场${pct(x.market_otb)}`).join("；")}`);
   if (b.events.length) lines.push(`活动：${b.events.slice(0, 6).map((e) => `${e.start} ${e.name}（需求${lz(e.demand)}，我们${lz(e.my_level)}，竞品${lz(e.comp_level)}）`).join("；")}`);
@@ -394,7 +338,7 @@ const all = async (stmt) => (await stmt.all()).results || [];
 
 /** Assemble the inputs from D1 + the loaded state, build the brief. Returns {available:false} without a market view. */
 export async function lighthouseBrief(db, state = {}, { now = Date.now(), opera = null } = {}) {
-  const rows = await all(db.prepare("select view, received_at, body from lighthouse_views where view in ('market','events','compare_market')"));
+  const rows = await all(db.prepare("select view, received_at, body from lighthouse_views where view in ('market','events','compare_market','rate_insight')"));
   const v = Object.fromEntries(rows.map((r) => [r.view, { received_at: r.received_at, body: JSON.parse(r.body) }]));
   if (!v.market) return { available: false, note: "No Lighthouse market delivery yet." };
   const prevRow = await db.prepare("select received_at, body from lighthouse_market_history where received_at < ? order by received_at desc limit 1")
@@ -406,9 +350,15 @@ export async function lighthouseBrief(db, state = {}, { now = Date.now(), opera 
     ideas = { snapshot_date: snap.snapshot_date, days: await all(db.prepare("select stay_date, bar, competitor_median, remaining from ideas_daily where snapshot_date = ? and stay_date >= ? order by stay_date limit 90")
       .bind(snap.snapshot_date, today)) };
   }
-  return buildBrief({ market: v.market.body, prev: prevRow ? JSON.parse(prevRow.body) : null, prev_received_at: prevRow?.received_at || null,
+  const inventoryRows = await all(db.prepare(`select d.stay_date, d.details from pms_daily_details d
+    join pms_snapshots s on s.id = d.snapshot_id
+    where s.id = (select id from pms_snapshots order by as_of desc, received_at desc limit 1)
+    and s.received_at >= ? and d.kind = 'pms_projection' and d.stay_date >= ?`)
+    .bind(new Date(now - 72 * 3600e3).toISOString(), today)).catch(() => []);
+  const inventory = inventoryRows.map(r => ({ stay_date: r.stay_date, effective_inventory: JSON.parse(r.details).effective_inventory }));
+  return buildBrief({ inventory, market: v.market.body, prev: prevRow ? JSON.parse(prevRow.body) : null, prev_received_at: prevRow?.received_at || null,
     compare: v.compare_market?.body || null, events: v.events?.body || null, opera: opera?.pace || null, countries: opera?.countries || null,
-    countries_received_at: opera?.countries_received_at || null, ideas,
+    countries_received_at: opera?.countries_received_at || null, ideas, marketMix: opera?.market || null, rateInsight: v.rate_insight?.body || null,
     metrics: (state.metrics || []).filter((m) => ["booking", "agoda", "ctrip"].includes(m.platform)),
     received_at: v.market.received_at, today, now: new Date(now).toISOString() });
 }

@@ -163,7 +163,7 @@ export async function dailyInputs(db, state, now = Date.now()) {
 function lighthouseDaily(b) {
   if (!b) return null;
   if (!b.available) return { available: false, note: b.note || null };
-  return { available: true, received_at: b.received_at, sources: b.sources, headline: b.headline,
+  return { available: true, received_at: b.received_at, sources: b.sources, headline: b.headline, rm: b.rm,
     actions: b.actions.map((a) => ({ kind: a.kind, dates: a.date_text, channels: a.channels, title: a.title, evidence: a.evidence,
       action: a.action, impact: a.impact, watch: a.watch })),
     next_30_days: b.windows.find((w) => w.days === 30) || null,

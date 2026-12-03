@@ -11,3 +11,5 @@ Message:
 和昨天一样的不列）→ 跟进（昨天的事、闲置 ≥3 天的待办）→ 到期的学习检查点 → 今天新出现的数据缺口。最多约 12 行，
 中文，Gary 和老姚都会看。今天是周一时加“谁没动”一行。先 POST /api/agent/notes 保存（topic "daily-brief-YYYY-MM-DD"），
 再把简报原文作为最终回复输出。不要创建待办。
+
+RM reasoning: read `lighthouse.rm.methodology` and `lighthouse.rm.days` from daily. Quote the stay-date horizon, threshold, pickup and mix evidence behind each Raise BAR / Tighten Wholesale/Promo / Set MinLOS 2N / Hold recommendation. High MPI or OTB alone is not success: inspect X wholesale share and ADR spread. Rate Insight public-price ARI/RGI are proxies, not realized STR indices; if null, quote the pending Rate Insight label and categorical Smart Compset comparison, never invent hotel prices. Displacement is a risk flag, not quantified lost revenue. All rate/restriction actions remain Revenue Manager proposals.

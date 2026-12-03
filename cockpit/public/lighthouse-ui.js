@@ -9,7 +9,7 @@
   const ZH = ['很低', '低', '正常', '偏高', '高', '很高'];
   const LV = { 'very low': 0, low: 1, normal: 2, elevated: 3, high: 4, 'very high': 5 };
   const lv = (x) => { if (x == null) return '—'; const k = String(x).toLowerCase(); return k === 'sold out' ? '售罄' : k in LV ? ZH[LV[k]] : String(x); };
-  const KIND = { closed_out: ['售罄但有房', 'bad'], underpriced: ['比竞品便宜', 'warn'], overpriced_weak: ['偏贵且弱', 'warn'], compression: ['竞品满房', 'good'],
+  const KIND = { wholesale_displacement: ['批发挤出风险', 'bad'], closed_out: ['售罄但有房', 'bad'], underpriced: ['比竞品便宜', 'warn'], overpriced_weak: ['需求偏弱', 'warn'], compression: ['竞品满房', 'good'],
     pickup: ['在手变化', ''], source_market: ['客源市场', ''], los: ['停留天数', ''], demand_up: ['需求上调', 'warn'] };
   const when = (iso) => (iso ? new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' }) : '—');
 
@@ -94,6 +94,20 @@
     </tbody></table></div></div>`;
   }
 
+  function methodology(b) {
+    if (!b.rm) return '';
+    const m = b.rm.methodology;
+    return `<section class="card"><h3>RM Methodology / Reasoning Breakdown</h3><p>${e(m.basis)}</p>
+      ${m.formulas.concat(m.rules).map(t => `<p>${e(t)}</p>`).join('')}
+      <div class="tbl"><table><thead><tr><th>Horizon</th><th>OTB trigger</th><th>7d pickup / inventory</th><th>Market OTB</th><th>Unavailable</th></tr></thead><tbody>${m.horizons.map(h => `<tr><td>${e(h.id)} ${e(h.name)}</td><td>${pct(h.otb)}</td><td>${pct(h.pickup)}</td><td>${pct(h.market)}</td><td>${pct(h.unavailable)}</td></tr>`).join('')}</tbody></table></div>
+      <p>${e(m.limitations)}</p>
+      ${b.rm.days.map(r => `<details><summary>${e(r.date)} · ${e(r.horizon)} · ${e(r.signals.join(' / '))} · priority ${r.score}</summary>
+        <p>OTB ${pct(r.occupancy)} (${e(r.inventory_basis)}, ${r.inventory}) · pickup7d ${r.pickup_7d ?? '—'} · velocity ${pct(r.pickup_velocity)} · market ${pct(r.market_otb)} · unavailable ${pct(r.unavailable)}</p>
+        <p>My price ${e(r.my_price ?? '—')} / ${e(r.my_level)} · Smart Compset ${e(r.comp_level)} · MPI ${r.mpi?.toFixed(3) ?? '—'} · ARI ${r.ari?.toFixed(3) ?? '—'} · RGI ${r.rgi?.toFixed(3) ?? '—'} · ${e(r.rate_status)}</p>
+        ${r.channel_mix ? `<p>${['wholesale', 'ota', 'direct_other'].map(k => `${k}: ${r.channel_mix[k].rooms} rooms / ${pct(r.channel_mix[k].share)} / ADR ${r.channel_mix[k].adr?.toFixed(2) ?? '—'}`).join(' · ')} · ADR spread ${r.channel_mix.adr_spread?.toFixed(2) ?? '—'}</p>` : '<p>OPERA market-code mix unavailable</p>'}
+        <p>${e(r.actions.join('; '))}</p></details>`).join('')}</section>`;
+  }
+
   function render(state) {
     const b = state.lighthouse;
     const box = $('lh-body');
@@ -102,7 +116,8 @@
     const s = b.sources;
     box.innerHTML = `<div class="lh-hero"><div class="call lh-call"><span class="lh-k">今天的判断 · Lighthouse × OTA</span><b class="lh-head">${e(b.headline)}</b>
         <span class="lh-src">Lighthouse ${when(s.lighthouse)}${s.lighthouse_previous ? `（对比 ${when(s.lighthouse_previous)}）` : ''} · OPERA 业务日 ${e(s.opera_business_date || '—')} · OTA 采集 ${e(s.channel_metrics_day || '—')} · ${s.ideas_snapshot ? `IDeaS ${e(s.ideas_snapshot)}` : '无 IDeaS'}</span></div></div>
-      <h3 class="pace-h3">今天要做的事（按价值排序）</h3>${actions(b)}
+      ${methodology(b)}
+      <h3 class="pace-h3">今天要做的事（按复核优先级排序）</h3>${actions(b)}
       <h3 class="pace-h3">未来 60 天：需求 vs 我们价位 vs 竞品价位 vs 在手</h3>${strip(b)}
       ${windows(b)}
       <h3 class="pace-h3">和上一份比</h3>${changes(b)}
